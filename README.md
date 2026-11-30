@@ -1,49 +1,53 @@
-# AFIYA — Hijob & Scarf Telegram Shop
+# AFIYA — Hijab & Scarf Telegram Shop
 
-Python 3.12+, aiogram 3, SQLAlchemy async Telegram do‘koni. Mijozlarga ko‘rsatiladigan matnlar o‘zbek tilida. To‘lov bot orqali olinmaydi; buyurtma administrator tasdig‘i bilan rasmiylashtiriladi.
-
-## Imkoniyatlar
-
-- SQLite yoki PostgreSQL bazasida mahsulot, savatcha, sevimli, mijoz va buyurtmalar.
-- 6 kategoriya avtomatik yaratiladi; admin Telegram orqali mahsulot va surat qo‘shadi.
-- Savatcha, zaxira tekshiruvi, checkout, buyurtma holatlari va mijoz buyurtma tarixi.
-- Admin panel: buyurtmalar, statusni o‘zgartirish, mijozlar ro‘yxati, savdo statistikasi.
-- Admin ID allowlist, past zaxira hamda buyurtma bildirishnomalari.
+AFIYA uchun Telegram bot, Mini App, FastAPI, PostgreSQL/SQLite va administrator API.
 
 ## Lokal ishga tushirish
 
-Python 3.12+ o‘rnating va quyidagilarni bajaring:
-
 ```bash
 python -m venv .venv
-source .venv/bin/activate  # Windows: .venv\\Scripts\\Activate.ps1
+. .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env
-```
-
-`.env` ichida BotFather bergan `BOT_TOKEN` va Telegram raqamli admin ID’larini (`ADMIN_IDS`) belgilang. So‘ng:
-
-```bash
 python bot.py
 ```
 
-Birinchi ishga tushishda jadval va kategoriyalar yaratiladi. Telegram’da `/admin` yuborib mahsulot qo‘shing; surat so‘ralganda rasm jo‘nating yoki `/skip` yuboring.
+FastAPI/APIni alohida terminalda ishga tushirish:
 
-## Railway
-
-1. GitHub repodan Railway’da yangi loyiha yarating.
-2. Railway Variables ichiga `BOT_TOKEN`, `ADMIN_IDS` qo‘shing.
-3. Doimiy production ma’lumotlari uchun Railway PostgreSQL ulang va `DATABASE_URL` ni PostgreSQL connection URL ga sozlang. Lokal sinovda SQLite ishlaydi.
-4. Start command `python bot.py` (`railway.toml` da sozlangan). Bir bot tokeni bilan faqat bitta polling nusxasini ishlating.
-5. Deploy loglarini tekshirib, botga `/start` yuboring.
+```bash
+uvicorn main:app --host 0.0.0.0 --port 8080
+```
 
 ## Muhit o‘zgaruvchilari
 
-- `BOT_TOKEN` — majburiy maxfiy bot token; hech qachon GitHub’ga yubormang.
-- `ADMIN_IDS` — vergul bilan ajratilgan Telegram user ID’lari.
-- `DATABASE_URL` — ixtiyoriy; standart SQLite.
-- `CONTACT_USERNAME` — aloqa username’i, `@`-siz.
-- `LOW_STOCK_THRESHOLD` — kam qoldiq chegarasi (standart 5).
-- `LOG_LEVEL` — log darajasi.
+- `BOT_TOKEN` — majburiy BotFather tokeni.
+- `ADMIN_IDS` — vergul bilan ajratilgan Telegram admin IDlari.
+- `ADMIN_API_TOKEN` — admin API so‘rovlari uchun uzun tasodifiy token.
+- `DATABASE_URL` — PostgreSQL yoki SQLite URL.
+- `MINI_APP_URL` — Mini App HTTPS manzili.
+- `CONTACT_USERNAME` — aloqa username’i, @-siz.
 
-Mijozlarning telefon va manzil ma’lumotlari shaxsiy hisoblanadi; production bazasiga kirishni cheklang va zaxira nusxalarini saqlang. Repositoryda AFIYA logosi taqdim etilmagan, rasmiy logo faylini alohida qo‘shish kerak.
+## Railway
+
+1. PostgreSQL servisini loyiha bilan ulang.
+2. Railway Variables ichiga environment qiymatlarini kiriting.
+3. Web servis start command: `uvicorn main:app --host 0.0.0.0 --port $PORT`
+4. Botni Worker servisida `python bot.py` orqali ishga tushiring.
+5. Bir token uchun faqat bitta bot polling nusxasi bo‘lishi kerak.
+
+## API
+
+- `GET /api/categories`
+- `GET /api/products`
+- `GET /api/products/{id}`
+- `POST /api/cart`
+- `GET /api/cart?user_id=...`
+- `DELETE /api/cart/{product_id}?user_id=...`
+- `POST /api/orders`
+- `GET /api/orders?user_id=...`
+
+Administrator endpointlari `X-Admin-Token` sarlavhasini talab qiladi.
+
+## Xavfsizlik
+
+Telegram `initData` imzosi backendda tekshiriladi. Narxlar va qoldiq ma’lumotlar bazasidan olinadi; mijoz kiritgan narx buyurtma jami sifatida ishlatilmaydi. Tokenlar repositoryga kiritilmadi.

@@ -1,354 +1,285 @@
 import asyncio
-import json
-import logging
+import hashlib
+import hmac
 import os
+import secrets
+from decimal import Decimal
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qs
 
-from aiohttp import web
-from aiogram import Bot, Dispatcher, F
-from aiogram.enums import ParseMode
-from aiogram.filters import Command, CommandStart
-from aiogram.types import (
-    InlineKeyboardButton,
-    InlineKeyboardMarkup,
-    KeyboardButton,
-    Message,
-    ReplyKeyboardMarkup,
-    WebAppInfo,
-)
+from aiogram import Bot, Dispatcher
+from aiogram.types import WebAppInfo, KeyboardButton, ReplyKeyboardMarkup
+from fastapi import FastAPI, Header, HTTPException, Request, UploadFile, File
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from sqlalchemy import select, func
 
-from admin import router as admin_router
+from config import settings
+from database import init_db, close_db, SessionLocal
+from models import Category, Product, ProductImage, CartItem, Order, OrderItem, Customer
 
-BASE_DIR = Path(__file__).resolve().parent
-ASSETS_DIR = BASE_DIR / "assets"
-INDEX_FILE = BASE_DIR / "index.html"
-
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
-)
-logging.getLogger("aiohttp.access").setLevel(logging.WARNING)
-logger = logging.getLogger(__name__)
-
-PRODUCTS = {
-    "classic": {"name": "NEWCAFE Classic", "description": "Klassik eruvchan qahva.", "price": 18000, "emoji": "☕"},
-    "gold": {"name": "NEWCAFE Gold", "description": "Yumshoq ta'mli premium qahva.", "price": 30000, "emoji": "✨"},
-    "latte": {"name": "NEWCAFE Latte", "description": "Sutli, mayin qahva ichimligi.", "price": 22000, "emoji": "🥛"},
-    "americano": {"name": "Americano", "description": "Espresso va issiq suv — yengil, tetik ta'm.", "price": 16000, "emoji": "☕"},
-    "espresso": {"name": "Espresso", "description": "Kichik finjonda kuchli qahva.", "price": 14000, "emoji": "⚡"},
-    "cappuccino": {"name": "Cappuccino", "description": "Espresso, sut va yumshoq ko'pik.", "price": 23000, "emoji": "☁️"},
-    "mocha": {"name": "Mocha", "description": "Qahva, sut va shokolad uyg'unligi.", "price": 27000, "emoji": "🍫"},
-    "raf": {"name": "Raf Coffee", "description": "Qaymoqli, mayin va xushbo'y.", "price": 28000, "emoji": "🤎"},
-    "iced_latte": {"name": "Iced Latte", "description": "Muzdek sutli qahva — issiq kunlar uchun.", "price": 24000, "emoji": "🧊"},
-    "cold_brew": {"name": "Cold Brew", "description": "Sovuq usulda damlangan qahva.", "price": 25000, "emoji": "🥤"},
-    "black_tea": {"name": "Qora choy", "description": "Limon bilan damlangan klassik choy.", "price": 8000, "emoji": "🍵"},
-    "green_tea": {"name": "Ko'k choy", "description": "Yengil va yoqimli issiq choy.", "price": 8000, "emoji": "🍃"},
-    "matcha": {"name": "Matcha Latte", "description": "Matcha va sutli zamonaviy ichimlik.", "price": 26000, "emoji": "🍵"},
-    "croissant": {"name": "Kruassan", "description": "Qahva bilan mos, yangi pishiriq.", "price": 14000, "emoji": "🥐"},
-    "cheesecake": {"name": "Cheesecake", "description": "Tanaffusga shirin qo'shimcha.", "price": 22000, "emoji": "🍰"},
-    "student_combo": {"name": "Talaba seti", "description": "Americano + kruassan — dars oldidan qulay tanlov.", "price": 26000, "emoji": "🎓"},
-}
+BASE = Path(__file__).resolve().parent
+app = FastAPI(title="AFIYA API", version="1.0.0")
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+app.mount("/assets", StaticFiles(directory=BASE / "assets"), name="assets")
 
 
-def money(value: int) -> str:
-    return f"{value:,}".replace(",", " ") + " so'm"
+@app.on_event("startup")
+async def startup():
+    await init_db()
 
 
-def order_receipt(quantities: dict[str, int]) -> tuple[str, int]:
-    lines = []
-    total = 0
-    for key, quantity in quantities.items():
-        item = PRODUCTS[key]
-        subtotal = item["price"] * quantity
-        total += subtotal
-        lines.append(f'{item["emoji"]} {item["name"]} × {quantity} — {money(subtotal)}')
-    return "\n".join(lines), total
+@app.on_event("shutdown")
+async def shutdown():
+    await close_db()
 
 
-def mini_app_url() -> str | None:
-    configured_url = os.getenv("MINI_APP_URL", "").strip()
-    if configured_url:
-        return configured_url
-    railway_domain = os.getenv("RAILWAY_PUBLIC_DOMAIN", "").strip()
-    if railway_domain:
-        return f"https://{railway_domain.removeprefix('https://')}"
-    return None
+@app.get("/", include_in_schema=False)
+async def miniapp():
+    return FileResponse(BASE / "index.html")
 
 
-def inline_menu() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [InlineKeyboardButton(text="👇 Menyuni ochish", callback_data="products")],
-            [InlineKeyboardButton(text="🛍 Savatcham", callback_data="cart"), InlineKeyboardButton(text="🎁 Aksiya", callback_data="promo")],
-            [InlineKeyboardButton(text="ℹ️ Biz haqimizda", callback_data="about"), InlineKeyboardButton(text="📞 Aloqa", callback_data="contact")],
-        ]
-    )
+@app.get("/health")
+async def health():
+    return {"status": "ok", "brand": "AFIYA"}
 
 
-def app_keyboard() -> ReplyKeyboardMarkup | None:
-    url = mini_app_url()
-    if not url:
-        return None
-    parsed = urlparse(url)
-    if parsed.scheme != "https" or not parsed.netloc:
-        logger.warning("MINI_APP_URL must be an absolute HTTPS URL; Mini App button is disabled.")
-        return None
-    return ReplyKeyboardMarkup(
-        keyboard=[[KeyboardButton(text="🌐 NEWCAFE Mini App", web_app=WebAppInfo(url=url))]],
-        resize_keyboard=True,
-        is_persistent=True,
-    )
-
-
-def products_keyboard() -> InlineKeyboardMarkup:
-    rows = [
-        [InlineKeyboardButton(text=f'{item["emoji"]} {item["name"]} — {money(item["price"])}', callback_data=f"product:{key}")]
-        for key, item in PRODUCTS.items()
-    ]
-    rows.append([InlineKeyboardButton(text="⬅️ Bosh menyu", callback_data="home")])
-    return InlineKeyboardMarkup(inline_keyboard=rows)
-
-
-async def edit_message(message: Message, text: str, keyboard: InlineKeyboardMarkup | None = None) -> None:
-    if message.photo:
-        await message.edit_caption(caption=text, reply_markup=keyboard, parse_mode=ParseMode.MARKDOWN)
-    else:
-        await message.edit_text(text=text, reply_markup=keyboard, parse_mode=ParseMode.MARKDOWN)
-
-
-async def show_products(message: Message) -> None:
-    image = ASSETS_DIR / "newcafe_products.jpg"
-    caption = "☕ *NEWCAFE mahsulotlari*\n\nMahsulotni tanlab, batafsil ma'lumot oling:"
-    if image.is_file():
-        await message.answer_photo(image, caption=caption, reply_markup=products_keyboard(), parse_mode=ParseMode.MARKDOWN)
-    else:
-        await message.answer(caption, reply_markup=products_keyboard(), parse_mode=ParseMode.MARKDOWN)
-
-
-async def show_cart(message: Message, cart: dict[str, int]) -> None:
-    if not cart:
-        keyboard = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="☕ Mahsulotlarni ko'rish", callback_data="products")],
-            [InlineKeyboardButton(text="⬅️ Bosh menyu", callback_data="home")],
-        ])
-        await edit_message(message, "🛍 *Savatchangiz hozircha bo'sh.*\nMahsulotlar bo'limidan qahva tanlang.", keyboard)
-        return
-    lines, total = order_receipt(cart)
-    text = f"🛍 *Savatchangiz*\n\n{lines}\n\n*Jami: {money(total)}*"
-    keyboard = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="✅ Buyurtmani tasdiqlash", callback_data="checkout")],
-        [InlineKeyboardButton(text="🗑 Savatchani tozalash", callback_data="clear")],
-        [InlineKeyboardButton(text="☕ Yana mahsulot tanlash", callback_data="products")],
-        [InlineKeyboardButton(text="⬅️ Bosh menyu", callback_data="home")],
-    ])
-    await edit_message(message, text, keyboard)
-
-
-async def start(message: Message) -> None:
-    text = (
-        "☕ Assalomu alaykum!\n\n"
-        "NEWCAFE botiga xush kelibsiz! 👑\n\n"
-        "Bu yerda siz:\n"
-        "☕ Mazali kofelar menyusini ko‘rishingiz;\n"
-        "🛒 O‘zingizga yoqqan ichimlikni tanlashingiz;\n"
-        "✨ Yangi ta’mlardan bahramand bo‘lishingiz mumkin.\n\n"
-        "NEWCAFE — Good Coffee, Good Mood!\n\n"
-        "👇 Menyuni ochish uchun tugmani bosing."
-    )
-    banner = ASSETS_DIR / "newcafe_banner.jpg"
-    if banner.is_file():
-        await message.answer_photo(banner, caption=text, reply_markup=inline_menu())
-    else:
-        await message.answer(text, reply_markup=inline_menu())
-    keyboard = app_keyboard()
-    if keyboard:
-        await message.answer("🌐 To‘liq Mini App menyusini ochish:", reply_markup=keyboard)
-
-
-async def help_command(message: Message) -> None:
-    await message.answer("Buyruqlar: /start — bosh menyu, /help — yordam, /admin — administrator ma'lumoti.")
-
-
-async def handle_callback(callback, dispatcher: Dispatcher, bot: Bot) -> None:
-    await callback.answer()
-    message = callback.message
-    if not isinstance(message, Message):
-        return
-    user_id = callback.from_user.id
-    user_data = dispatcher.workflow_data.setdefault("user_data", {})
-    cart = user_data.setdefault(user_id, {})
-    data = callback.data or ""
-
-    if data == "home":
-        await edit_message(message, "☕ *NEWCAFE bosh sahifasi*\n\nKerakli bo‘limni tanlang:", inline_menu())
-    elif data == "products":
-        await show_products(message)
-    elif data.startswith("product:"):
-        key = data.partition(":")[2]
-        item = PRODUCTS.get(key)
-        if not item:
-            await callback.answer("Mahsulot topilmadi.", show_alert=True)
-            return
-        keyboard = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="➕ Savatchaga qo‘shish", callback_data=f"add:{key}")],
-            [InlineKeyboardButton(text="⬅️ Mahsulotlarga qaytish", callback_data="products")],
-            [InlineKeyboardButton(text="🏠 Bosh menyu", callback_data="home")],
-        ])
-        text = f'{item["emoji"]} *{item["name"]}*\n\n{item["description"]}\n\n*Narxi: {money(item["price"])}*\n\n_Narxlar demo uchun kiritilgan._'
-        await edit_message(message, text, keyboard)
-    elif data.startswith("add:"):
-        key = data.partition(":")[2]
-        if key not in PRODUCTS:
-            await callback.answer("Mahsulot topilmadi.", show_alert=True)
-            return
-        cart[key] = min(cart.get(key, 0) + 1, 99)
-        keyboard = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="🛍 Savatchani ko‘rish", callback_data="cart")],
-            [InlineKeyboardButton(text="☕ Davom etish", callback_data="products")],
-            [InlineKeyboardButton(text="⬅️ Bosh menyu", callback_data="home")],
-        ])
-        await edit_message(message, f'✅ {PRODUCTS[key]["name"]} savatchaga qo‘shildi.', keyboard)
-    elif data == "cart":
-        await show_cart(message, cart)
-    elif data == "clear":
-        cart.clear()
-        await edit_message(message, "🗑 Savatcha tozalandi.", inline_menu())
-    elif data == "checkout":
-        if not cart:
-            await show_cart(message, cart)
-            return
-        receipt, total = order_receipt(cart)
-        logger.info(
-            "NEWCAFE order | user_id=%s | items=%s | total=%s",
-            user_id,
-            dict(cart),
-            total,
-        )
-        text = (
-            "🎉 *Rahmat, buyurtmangiz qabul qilindi!*\n\n"
-            f"{receipt}\n\n"
-            f"💳 *Jami: {money(total)}*\n\n"
-            "☕ NEWCAFE’ni tanlaganingiz uchun rahmat! Yana ko‘rishguncha.\n\n"
-            "_Bu demo buyurtma: haqiqiy to‘lov yoki yetkazib berish amalga oshirilmaydi._"
-        )
-        keyboard = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="☕ Yana buyurtma berish", callback_data="products")],
-            [InlineKeyboardButton(text="🏠 Bosh menyu", callback_data="home")],
-        ])
-        cart.clear()
-        await edit_message(message, text, keyboard)
-    elif data == "promo":
-        keyboard = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="☕ Mahsulotlarni ko‘rish", callback_data="products")],
-            [InlineKeyboardButton(text="⬅️ Bosh menyu", callback_data="home")],
-        ])
-        await edit_message(message, "🎁 *NEWCAFE aksiyalari*\n\nBu demo loyihada aksiya va chegirmalar namunaviy.", keyboard)
-    elif data == "about":
-        await edit_message(
-            message,
-            "ℹ️ *NEWCAFE haqida*\n\nNEWCAFE — mazali qahva va yoqimli kayfiyat.\nBizning shiorimiz: *Good Coffee, Good Mood!*",
-            InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="⬅️ Bosh menyu", callback_data="home")]]),
-        )
-    elif data == "contact":
-        await edit_message(
-            message,
-            "📞 *Aloqa*\n\nSavollaringiz bo‘lsa, bot administratoriga murojaat qiling.",
-            InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="⬅️ Bosh menyu", callback_data="home")]]),
-        )
-    else:
-        await callback.answer("Noma'lum tugma.", show_alert=True)
-
-
-async def handle_web_app_data(message: Message, bot: Bot) -> None:
-    raw_data = message.web_app_data.data if message.web_app_data else ""
-    if len(raw_data) > 4096:
-        await message.answer("Buyurtma ma'lumoti juda katta yoki noto‘g‘ri.")
-        return
+def verify_init_data(init_data: str) -> dict:
+    if not settings.bot_token:
+        raise HTTPException(401, "Telegram bot token sozlanmagan")
+    parsed = parse_qs(init_data, keep_blank_values=True)
+    received_hash = parsed.pop("hash", [""])[0]
+    data_check = "\n".join(sorted(f"{key}={values[0]}" for key, values in parsed.items()))
+    secret = hmac.new(b"WebAppData", settings.bot_token.encode(), hashlib.sha256).digest()
+    calculated = hmac.new(secret, data_check.encode(), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(received_hash, calculated):
+        raise HTTPException(401, "Telegram ma'lumotlari tasdiqlanmadi")
+    import json
     try:
-        payload = json.loads(raw_data)
-    except (json.JSONDecodeError, TypeError):
-        await message.answer("Buyurtma ma'lumotini o‘qib bo‘lmadi. Iltimos, qayta urinib ko‘ring.")
-        return
-    if not isinstance(payload, dict) or payload.get("type") != "demo_order":
-        await message.answer("Noma'lum Mini App so‘rovi.")
-        return
-    raw_items = payload.get("items")
-    if not isinstance(raw_items, list) or not raw_items or len(raw_items) > len(PRODUCTS):
-        await message.answer("Savatchada mahsulot yo‘q yoki buyurtma noto‘g‘ri.")
-        return
-    quantities: dict[str, int] = {}
-    for row in raw_items:
-        if not isinstance(row, dict):
-            await message.answer("Buyurtma tarkibi noto‘g‘ri.")
-            return
-        key, quantity = row.get("id"), row.get("qty")
-        if key not in PRODUCTS or not isinstance(quantity, int) or isinstance(quantity, bool) or not 1 <= quantity <= 99:
-            await message.answer("Buyurtmada noma'lum mahsulot yoki miqdor bor.")
-            return
-        quantities[key] = quantities.get(key, 0) + quantity
-        if quantities[key] > 99:
-            await message.answer("Mahsulot miqdori ruxsat etilgan chegaradan oshdi.")
-            return
-    receipt, total = order_receipt(quantities)
-    logger.info(
-        "Mini App NEWCAFE order | user_id=%s | items=%s | total=%s",
-        message.from_user.id if message.from_user else "unknown",
-        quantities,
-        total,
-    )
-    await message.answer(
-        "🎉 Rahmat, buyurtmangiz qabul qilindi!\n\n"
-        f"{receipt}\n\n"
-        f"💳 Jami: {money(total)}\n\n"
-        "☕ NEWCAFE’ni tanlaganingiz uchun rahmat! Yana ko‘rishguncha.\n\n"
-        "Bu demo buyurtma: haqiqiy to‘lov yoki yetkazib berish amalga oshirilmaydi."
-    )
+        return json.loads(parsed.get("user", ["{}"])[0])
+    except json.JSONDecodeError:
+        raise HTTPException(401, "Foydalanuvchi ma'lumoti noto'g'ri")
 
 
-async def index_handler(_: web.Request) -> web.FileResponse:
-    return web.FileResponse(INDEX_FILE)
+def admin_authorized(x_admin_token: str | None):
+    if not settings.admin_api_token or not x_admin_token or not secrets.compare_digest(x_admin_token, settings.admin_api_token):
+        raise HTTPException(401, "Administrator ruxsati yo'q")
 
 
-async def health_handler(_: web.Request) -> web.Response:
-    return web.json_response({"status": "ok"})
+@app.get("/api/categories")
+async def categories():
+    async with SessionLocal() as session:
+        rows = (await session.execute(select(Category).where(Category.active == True).order_by(Category.id))).scalars().all()
+        return [{"id": r.id, "slug": r.slug, "name": r.name} for r in rows]
 
 
-async def run() -> None:
-    token = os.getenv("BOT_TOKEN", "").strip()
-    if not token:
-        raise RuntimeError("BOT_TOKEN is required. Set it in your environment; never commit it to GitHub.")
-    if not INDEX_FILE.is_file():
-        raise RuntimeError(f"Mini App file not found: {INDEX_FILE}")
-    port = int(os.getenv("PORT", "8080"))
-    app = web.Application()
-    app.router.add_get("/", index_handler)
-    app.router.add_get("/health", health_handler)
-    runner = web.AppRunner(app)
-    await runner.setup()
-    site = web.TCPSite(runner, host="0.0.0.0", port=port)
-    await site.start()
-    logger.info("Mini App and health endpoint listening on port %s", port)
-    bot = Bot(token=token)
-    dispatcher = Dispatcher()
-    dispatcher.include_router(admin_router)
-    dispatcher.workflow_data["user_data"] = {}
-    dispatcher.message.register(start, CommandStart())
-    dispatcher.message.register(help_command, Command("help"))
-    dispatcher.message.register(handle_web_app_data, F.web_app_data)
-    dispatcher.callback_query.register(lambda callback: handle_callback(callback, dispatcher, bot))
-    if not mini_app_url():
-        logger.warning("MINI_APP_URL is not set; the Mini App is served, but its Telegram button will not be shown.")
-    try:
-        await dispatcher.start_polling(bot)
-    finally:
-        await bot.session.close()
-        await runner.cleanup()
+@app.get("/api/products")
+async def products(category: str | None = None):
+    async with SessionLocal() as session:
+        stmt = select(Product).where(Product.active == True)
+        if category:
+            stmt = stmt.join(Category).where(Category.slug == category)
+        rows = (await session.execute(stmt.order_by(Product.id))).scalars().all()
+        result = []
+        for p in rows:
+            images = (await session.execute(select(ProductImage).where(ProductImage.product_id == p.id).order_by(ProductImage.sort_order))).scalars().all()
+            result.append({"id": p.id, "name": p.name, "description": p.description, "details": p.details,
+                           "price": int(p.final_price), "old_price": int(p.price) if p.discount_percent else None,
+                           "colors": p.colors, "stock": p.stock,
+                           "images": [i.url for i in images], "category_id": p.category_id})
+        return result
 
 
-def main() -> None:
-    asyncio.run(run())
+@app.get("/api/products/{product_id}")
+async def product_detail(product_id: int):
+    async with SessionLocal() as session:
+        p = await session.get(Product, product_id)
+        if not p or not p.active:
+            raise HTTPException(404, "Mahsulot topilmadi")
+        images = (await session.execute(select(ProductImage).where(ProductImage.product_id == p.id).order_by(ProductImage.sort_order))).scalars().all()
+        return {"id": p.id, "name": p.name, "description": p.description, "details": p.details,
+                "price": int(p.final_price), "colors": p.colors, "stock": p.stock,
+                "images": [i.url for i in images]}
 
 
-if __name__ == "__main__":
-    main()
+@app.post("/api/cart")
+async def cart_add(payload: dict, x_telegram_init_data: str = Header(default="")):
+    user = verify_init_data(x_telegram_init_data) if x_telegram_init_data else None
+    user_id = int(user["id"]) if user else int(payload.get("user_id", 0))
+    if not user_id:
+        raise HTTPException(400, "Foydalanuvchi aniqlanmadi")
+    product_id = int(payload["product_id"])
+    quantity = max(1, min(int(payload.get("quantity", 1)), 99))
+    async with SessionLocal() as session:
+        p = await session.get(Product, product_id)
+        if not p or not p.active:
+            raise HTTPException(404, "Mahsulot topilmadi")
+        item = await session.scalar(select(CartItem).where(CartItem.user_id == user_id, CartItem.product_id == product_id))
+        if item:
+            item.quantity = min(quantity + item.quantity, p.stock, 99)
+        else:
+            item = CartItem(user_id=user_id, product_id=product_id, quantity=min(quantity, p.stock))
+            session.add(item)
+        await session.commit()
+        return {"ok": True}
+
+
+@app.get("/api/cart")
+async def cart_get(user_id: int):
+    async with SessionLocal() as session:
+        rows = (await session.execute(select(CartItem).where(CartItem.user_id == user_id))).scalars().all()
+        output, total = [], 0
+        for item in rows:
+            p = await session.get(Product, item.product_id)
+            if p:
+                price = int(p.final_price)
+                output.append({"product_id": p.id, "name": p.name, "price": price, "quantity": item.quantity, "images": []})
+                total += price * item.quantity
+        return {"items": output, "total": total}
+
+
+@app.delete("/api/cart/{product_id}")
+async def cart_delete(product_id: int, user_id: int):
+    async with SessionLocal() as session:
+        item = await session.scalar(select(CartItem).where(CartItem.user_id == user_id, CartItem.product_id == product_id))
+        if item:
+            await session.delete(item)
+            await session.commit()
+        return {"ok": True}
+
+
+@app.post("/api/orders")
+async def create_order(payload: dict, x_telegram_init_data: str = Header(default="")):
+    user = verify_init_data(x_telegram_init_data) if x_telegram_init_data else None
+    user_id = int(payload.get("user_id") or (user or {}).get("id") or 0)
+    if not user_id:
+        raise HTTPException(400, "Foydalanuvchi aniqlanmadi")
+    required = ("full_name", "phone", "region", "district", "address")
+    if any(not str(payload.get(k, "")).strip() for k in required):
+        raise HTTPException(400, "Majburiy manzil ma'lumotlarini to'ldiring")
+
+    async with SessionLocal() as session:
+        rows = (await session.execute(select(CartItem).where(CartItem.user_id == user_id))).scalars().all()
+        if not rows:
+            raise HTTPException(400, "Savatcha bo‘sh")
+        total = Decimal("0")
+        snapshots = []
+        for item in rows:
+            p = await session.get(Product, item.product_id)
+            if not p or not p.active or p.stock < item.quantity:
+                raise HTTPException(409, f"{p.name if p else 'Mahsulot'} zaxirasi yetarli emas")
+            price = p.final_price
+            total += price * item.quantity
+            snapshots.append((p, item.quantity, price, item))
+
+        number = f"AF-{secrets.token_hex(4).upper()}"
+        order = Order(order_number=number, user_id=user_id,
+                      customer_name=payload["full_name"].strip(), phone=payload["phone"].strip(),
+                      region=payload["region"].strip(), district=payload["district"].strip(),
+                      address=payload["address"].strip(), comment=str(payload.get("notes", "")).strip(),
+                      payment_method="Naqd", status="Yangi", total=total)
+        session.add(order)
+        await session.flush()
+        for p, qty, price, item in snapshots:
+            session.add(OrderItem(order_id=order.id, product_id=p.id, product_name=p.name, quantity=qty, price=price))
+            p.stock -= qty
+            await session.delete(item)
+        customer = await session.scalar(select(Customer).where(Customer.telegram_id == user_id))
+        if customer:
+            customer.name = payload["full_name"].strip()
+            customer.phone = payload["phone"].strip()
+        else:
+            session.add(Customer(telegram_id=user_id, name=payload["full_name"].strip(), phone=payload["phone"].strip()))
+        await session.commit()
+        return {"ok": True, "order_number": number, "status": "Yangi", "total": int(total)}
+
+
+@app.get("/api/orders")
+async def user_orders(user_id: int):
+    async with SessionLocal() as session:
+        rows = (await session.execute(select(Order).where(Order.user_id == user_id).order_by(Order.created_at.desc()))).scalars().all()
+        return [{"id": r.id, "order_number": r.order_number, "status": r.status, "total": int(r.total), "created_at": r.created_at.isoformat()} for r in rows]
+
+
+@app.post("/api/admin/categories")
+async def admin_category(payload: dict, x_admin_token: str = Header(default="")):
+    admin_authorized(x_admin_token)
+    async with SessionLocal() as session:
+        existing = await session.scalar(select(Category).where(Category.slug == payload["slug"]))
+        if existing:
+            raise HTTPException(409, "Kategoriya mavjud")
+        session.add(Category(slug=payload["slug"], name=payload["name"]))
+        await session.commit()
+        return {"ok": True}
+
+
+@app.post("/api/admin/products")
+async def admin_product(payload: dict, x_admin_token: str = Header(default="")):
+    admin_authorized(x_admin_token)
+    async with SessionLocal() as session:
+        category = await session.get(Category, int(payload["category_id"]))
+        if not category:
+            raise HTTPException(404, "Kategoriya topilmadi")
+        p = Product(category_id=category.id, name=payload["name"], description=payload.get("description", ""),
+                    details=payload.get("details", ""), price=Decimal(str(payload["price"])),
+                    discount_percent=int(payload.get("discount_percent", 0)), colors=payload.get("colors", ""),
+                    stock=int(payload.get("stock", 0)), active=bool(payload.get("active", True)))
+        session.add(p)
+        await session.flush()
+        for index, url in enumerate(payload.get("images", [])):
+            session.add(ProductImage(product_id=p.id, url=url, sort_order=index))
+        await session.commit()
+        return {"ok": True, "id": p.id}
+
+
+@app.patch("/api/admin/products/{product_id}")
+async def admin_product_update(product_id: int, payload: dict, x_admin_token: str = Header(default="")):
+    admin_authorized(x_admin_token)
+    async with SessionLocal() as session:
+        p = await session.get(Product, product_id)
+        if not p:
+            raise HTTPException(404, "Mahsulot topilmadi")
+        for field in ("name", "description", "details", "colors", "category_id", "stock", "discount_percent", "active"):
+            if field in payload:
+                setattr(p, field, payload[field])
+        if "price" in payload:
+            p.price = Decimal(str(payload["price"]))
+        await session.commit()
+        return {"ok": True}
+
+
+@app.patch("/api/admin/orders/{order_id}/status")
+async def admin_order_status(order_id: int, payload: dict, x_admin_token: str = Header(default="")):
+    admin_authorized(x_admin_token)
+    statuses = {"Yangi", "Tasdiqlandi", "Tayyorlanmoqda", "Yetkazilmoqda", "Yetkazildi", "Bekor qilindi"}
+    status = payload.get("status")
+    if status not in statuses:
+        raise HTTPException(400, "Noto'g'ri holat")
+    async with SessionLocal() as session:
+        order = await session.get(Order, order_id)
+        if not order:
+            raise HTTPException(404, "Buyurtma topilmadi")
+        order.status = status
+        await session.commit()
+        return {"ok": True, "status": status}
+
+
+@app.get("/api/admin/orders")
+async def admin_orders(x_admin_token: str = Header(default="")):
+    admin_authorized(x_admin_token)
+    async with SessionLocal() as session:
+        rows = (await session.execute(select(Order).order_by(Order.created_at.desc()))).scalars().all()
+        return [{"id": r.id, "order_number": r.order_number, "customer_name": r.customer_name,
+                 "phone": r.phone, "region": r.region, "district": r.district, "address": r.address,
+                 "status": r.status, "total": int(r.total)} for r in rows]
+
+
+@app.get("/api/admin/stats")
+async def admin_stats(x_admin_token: str = Header(default="")):
+    admin_authorized(x_admin_token)
+    async with SessionLocal() as session:
+        products = await session.scalar(select(func.count()).select_from(Product))
+        orders = await session.scalar(select(func.count()).select_from(Order))
+        revenue = await session.scalar(select(func.coalesce(func.sum(Order.total), 0)).where(Order.status == "Yetkazildi"))
+        return {"products": products or 0, "orders": orders or 0, "delivered_revenue": int(revenue or 0)}
