@@ -1,5 +1,10 @@
-# Vercel deploy notes for AFIYA Mini App
+# AFIYA Telegram Mini App deployment
 
-This folder contains the static Telegram Mini App entry. The FastAPI server and API stay deployed on Railway.
+The Vercel project must use **`miniapp`** as its root directory.
 
-Set the Railway public HTTPS URL as `MINI_APP_URL`, open the app through the Telegram bot, and keep the API at the same origin.
+- Framework preset: **Other**
+- Build command: leave empty
+- Output directory: leave empty
+- Install command: leave empty
+
+The static application is in `index.html`. It works in Telegram and in a normal mobile browser. All catalog, cart and checkout state is handled locally, while production checkout can be connected to the Railway API from `window.AFIYA_API_URL` or `API_URL` environment configuration.
