@@ -1,24 +1,24 @@
 import logging
 import os
 from pathlib import Path
-
 from dotenv import load_dotenv
-
 load_dotenv()
 
-
-def parse_admin_ids(value: str) -> set[int]:
-    return {int(item.strip()) for item in value.split(",") if item.strip().isdigit()}
-
+def parse_admin_ids(value):
+    ids=set()
+    for item in value.split(","):
+        try:
+            if item.strip(): ids.add(int(item.strip()))
+        except ValueError:
+            logging.getLogger(__name__).warning("ADMIN_IDS ichida yaroqsiz qiymat bor")
+    return ids
 
 class Settings:
-    bot_token: str = os.getenv("BOT_TOKEN", "")
-    admin_ids: set[int] = parse_admin_ids(os.getenv("ADMIN_IDS", ""))
-    database_url: str = os.getenv("DATABASE_URL", "sqlite+aiosqlite:///afiyaa.db")
-    log_level: str = os.getenv("LOG_LEVEL", "INFO").upper()
-    base_dir: Path = Path(__file__).resolve().parent
-
-
-settings = Settings()
-if not settings.bot_token:
-    logging.getLogger(__name__).warning("BOT_TOKEN is not configured")
+    bot_token=os.getenv("BOT_TOKEN", "").strip()
+    admin_ids=parse_admin_ids(os.getenv("ADMIN_IDS", ""))
+    database_url=os.getenv("DATABASE_URL", "sqlite+aiosqlite:///./afiyaa.db").strip()
+    log_level=os.getenv("LOG_LEVEL", "INFO").upper()
+    contact_username=os.getenv("CONTACT_USERNAME", "").strip().lstrip("@")
+    low_stock_threshold=int(os.getenv("LOW_STOCK_THRESHOLD", "5"))
+    base_dir=Path(__file__).resolve().parent
+settings=Settings()
