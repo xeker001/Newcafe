@@ -6,4 +6,36 @@
   const specs=[['hijoblar','Premium bej hijob','Kundalik qulaylik uchun yumshoq va nafis mato',169000,'Bej, Krem, Qora'],['hijoblar','Klassik qora hijob','Har qanday obrazga mos tushadigan abadiy klassika',179000,'Qora, Charcoal'],['hijoblar','Oq shifon hijob','Yengil shifon, nafis tushim va nozik tekstura',159000,'Oq, Ivory'],['hijoblar','Chocolate modal hijob','Ipakdek yumshoq modal mato va iliq rang',189000,'Chocolate, Bej'],['hijoblar','Krem rangli kundalik hijob','Yengil va nafas oluvchi kundalik tanlov',149000,'Krem, Ivory'],['hijoblar','Pastel pushti hijob','Yumshoq pastel rangdagi ayollarga xos nafislik',159000,'Rose, Pushti'],['hijoblar','Kulrang jersey hijob','Moslashuvchan jersey mato, kun bo‘yi qulay',169000,'Kulrang, Qora'],['hijoblar','Zaytun rang hijob','Tabiiy ranglar palitrasidagi zamonaviy tanlov',179000,'Olive, Bej'],['hijoblar','Turkcha premium hijob','Silliq va puxta ishlovli turkcha uslub',219000,'Bej, Qora, Karamel'],['hijoblar','Ipak nafisligi hijobi','Bayram va maxsus kunlarga mo‘ljallangan hashamatli mato',249000,'Ivory, Rose'],['sharf-va-romollar','Premium shifon sharf','Yengil, nafis va oson o‘raladigan shifon',139000,'Oq, Bej, Rose'],['sharf-va-romollar','Atlas ro‘mol','Yumshoq yaltirash va nafis drapirovka',169000,'Shampan, Pushti'],['sharf-va-romollar','Ipak-look sharf','Ipakdek ko‘rinish va kundalik qulaylik uyg‘unligi',189000,'Chocolate, Ivory'],['sharf-va-romollar','Gulli print sharf','Nozik gul naqshlari bilan obrazingizga rang qo‘shing',179000,'Rose, Sage'],['sharf-va-romollar','Kechki nafis sharf','Maxsus lahzalar uchun nafis va yorqin aksent',219000,'Qora, Oltin'],['sharf-va-romollar','Turkcha ro‘mol','Zamonaviy kesim va puxta tikilgan qirralar',199000,'Bej, Olive'],['hijob-aksessuarlari','Magnitli hijob qisqichlari','Mato iz qoldirmaydigan nafis magnitlar, juftlik',49000,'Oltin, Kumush'],['hijob-iginalari','Hijob ignalari to‘plami','Kundalik foydalanish uchun nozik va qulay ignalar',29000,'Oltin, Shaffof'],['hijob-aksessuarlari','Premium ichki qalpoq','Sirpanmaydigan yumshoq mato va qulay shakl',59000,'Qora, Bej, Ivory'],['hijob-aksessuarlari','AFIYA sovg‘a to‘plami','Yaqinlaringiz uchun nafis qadoqlangan sovg‘a',99000,'Ivory, Rose']];
   const products=Array.from({length:100},(_,i)=>{const s=specs[i%specs.length],series=Math.floor(i/specs.length),suffix=series?` · ${['Nafis','Klassik','Studio','Signature','Silk Touch'][series%5]} ${series+1}`:'';return{id:i+1,slug:s[0],category:s[0]==='hijoblar'?'Hijoblar':s[0]==='sharf-va-romollar'?'Sharf va ro‘mollar':s[0]==='hijob-iginalari'?'Hijob ignalari':'Aksessuarlar',name:s[1]+suffix,description:s[2]+'. AFIYA kolleksiyasida puxta tanlangan rang va sifat.',price:s[3]+(series%4)*10000,colors:s[4],stock:5+(i*7)%36,image:photos[i%photos.length],tag:i%13===0?'Yangi':i%17===0?'−15%':'',photos:[photos[i%photos.length],photos[(i+7)%photos.length],photos[(i+13)%photos.length]]}});
   window.AFIYA_DEMO_PRODUCTS=products;window.AFIYA_DEMO_PHOTOS=photos;
+
+  // The repository upload is a ZIP in the default branch. Extract its original
+  // image entries in the browser so filenames remain intact and no image URLs
+  // are substituted. Browser object URLs work in Safari and Telegram WebViews.
+  window.AFIYA_LOAD_UPLOADED_HIJABS=async function(){
+    const zipUrl='https://raw.githubusercontent.com/xeker001/Newcafe/main/AFIYA_25_Hijab_Images.zip';
+    const ensureZip=()=>new Promise((resolve,reject)=>{
+      if(window.JSZip)return resolve(window.JSZip);
+      const script=document.createElement('script');script.src='https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js';
+      script.onload=()=>window.JSZip?resolve(window.JSZip):reject(new Error('ZIP kutubxonasi yuklanmadi'));
+      script.onerror=()=>reject(new Error('ZIP kutubxonasi tarmoqdan yuklanmadi'));
+      document.head.appendChild(script);
+    });
+    try{
+      const JSZip=await ensureZip();
+      const response=await fetch(zipUrl,{mode:'cors',cache:'force-cache'});
+      if(!response.ok)throw new Error(`Rasm arxivi yuklanmadi (${response.status})`);
+      const zip=await JSZip.loadAsync(await response.arrayBuffer());
+      const files=Object.values(zip.files).filter(f=>!f.dir&&/\.(?:png|jpe?g|webp)$/i.test(f.name)).sort((a,b)=>a.name.localeCompare(b.name,undefined,{numeric:true}));
+      if(files.length!==25)console.warn(`AFIYA image archive: ${files.length} photos found (expected 25).`,files.map(f=>f.name));
+      const colorLabel={beige:'Bej',black:'Qora',white:'Oq',chocolate:'Chocolate',pink:'Pushti',olive:'Olive',grey:'Kulrang',gray:'Kulrang',ivory:'Ivory',lavender:'Lavanda',navy:'To‘q ko‘k',burgundy:'Bordo',floral:'Gulli'};
+      const additions=await Promise.all(files.map(async(file,index)=>{
+        const blob=await file.async('blob');const src=URL.createObjectURL(blob);
+        const basename=file.name.split('/').pop();const stem=basename.replace(/\.[^.]+$/,'');
+        const colorKey=(stem.match(/(?:^|[_-])(beige|black|white|chocolate|pink|olive|grey|gray|ivory|lavender|navy|burgundy|floral)(?:$|[_-])/i)||[])[1]?.toLowerCase();
+        const color=colorLabel[colorKey]||`Rang ${index+1}`;const pretty=stem.replace(/^afiya_hijab_\d+[_-]?/i,'').replace(/[_-]+/g,' ').replace(/\b\w/g,c=>c.toUpperCase());
+        const id=101+index;return{id,slug:'hijoblar',category:'Hijoblar',name:`AFIYA ${pretty||color+' hijobi'}`,color,description:`Asl AFIYA foto arxividagi ${color.toLowerCase()} rangli hijob. Yumshoq mato va nafis kundalik uslub.`,price:159000+(index%8)*10000,colors:color,stock:8+(index*3)%23,image:src,imagePath:file.name,photos:[src]};
+      }));
+      products.push(...additions);window.AFIYA_UPLOADED_IMAGE_PATHS=files.map(f=>f.name);window.dispatchEvent(new CustomEvent('afiya:uploaded-images-ready',{detail:{count:additions.length,paths:window.AFIYA_UPLOADED_IMAGE_PATHS}}));
+      return {count:additions.length,paths:window.AFIYA_UPLOADED_IMAGE_PATHS};
+    }catch(error){console.error('Could not load uploaded AFIYA image archive:',error);window.dispatchEvent(new CustomEvent('afiya:uploaded-images-error',{detail:{message:error.message}}));return {count:0,error:error.message};}
+  };
 })();
