@@ -1,10 +1,7 @@
-# AFIYA Telegram Mini App deployment
+AFIYA visual demo uses a static frontend and a local JavaScript catalog with 100 sample products. The demo cart, favorites, search, catalog filtering and order confirmation use browser storage; no real payment or delivery service is connected.
 
-The Vercel project must use **`miniapp`** as its root directory.
+## Vercel deployment
 
-- Framework preset: **Other**
-- Build command: leave empty
-- Output directory: leave empty
-- Install command: leave empty
+Set the Vercel project Root Directory to `miniapp`, Framework Preset to `Other`, and leave build/install commands empty. The page loads `catalog.js` as a static sibling file.
 
-The static application is in `index.html`. It works in Telegram and in a normal mobile browser. All catalog, cart and checkout state is handled locally, while production checkout can be connected to the Railway API from `window.AFIYA_API_URL` or `API_URL` environment configuration.
+Images are externally served from the Unsplash image CDN in this demo. Check the image licensing and URLs before commercial use; product photos supplied by AFIYA should replace demo imagery before launch.
